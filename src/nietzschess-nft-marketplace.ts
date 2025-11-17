@@ -1,6 +1,6 @@
-import { BigInt, Bytes } from "@graphprotocol/graph-ts"
+import { Bytes, store } from "@graphprotocol/graph-ts";
+import { ethereum } from "@graphprotocol/graph-ts";
 import {
-  NietzschessNFTMarketplace,
   ItemDelisted,
   ItemListed,
   ItemMetadataUpdated,
@@ -8,78 +8,167 @@ import {
   ItemSold,
   NFTApproved,
   NFTRemoved,
-  OwnershipTransferred,
-  Paused,
-  Unpaused
-} from "../generated/NietzschessNFTMarketplace/NietzschessNFTMarketplace"
-import { ExampleEntity } from "../generated/schema"
+} from "../generated/NietzschessNFTMarketplace/NietzschessNFTMarketplace";
+import {
+  ApprovedNFT,
+  User,
+  HistoricalListing,
+  ActiveListing,
+} from "../generated/schema";
 
-export function handleItemDelisted(event: ItemDelisted): void {
-  // Entities can be loaded from the store using an ID; this ID
-  // needs to be unique across all entities of the same type
-  const id = event.transaction.hash.concat(
-    Bytes.fromByteArray(Bytes.fromBigInt(event.logIndex))
-  )
-  let entity = ExampleEntity.load(id)
-
-  // Entities only exist after they have been saved to the store;
-  // `null` checks allow to create entities on demand
-  if (!entity) {
-    entity = new ExampleEntity(id)
-
-    // Entity fields can be set using simple assignments
-    entity.count = BigInt.fromI32(0)
-  }
-
-  // BigInt and BigDecimal math are supported
-  entity.count = entity.count + BigInt.fromI32(1)
-
-  // Entity fields can be set based on event parameters
-  entity.nftContract = event.params.nftContract
-  entity.tokenId = event.params.tokenId
-
-  // Entities can be written to the store with `.save()`
-  entity.save()
-
-  // Note: If a handler doesn't require existing field values, it is faster
-  // _not_ to load the entity from the store. Instead, create it fresh with
-  // `new Entity(...)`, set the fields that should be updated and save the
-  // entity back to the store. Fields that were not set or unset remain
-  // unchanged, allowing for partial updates to be applied.
-
-  // It is also possible to access smart contracts from mappings. For
-  // example, the contract that has emitted the event can be connected to
-  // with:
-  //
-  // let contract = Contract.bind(event.address)
-  //
-  // The following functions can then be called on this contract to access
-  // state variables and other data:
-  //
-  // - contract.calcFee(...)
-  // - contract.feesCollected(...)
-  // - contract.getListing(...)
-  // - contract.isApprovedNFT(...)
-  // - contract.isItemListed(...)
-  // - contract.owner(...)
-  // - contract.paused(...)
-  // - contract.platformFee(...)
+// Helper function to create a unique ID for a listed item (composite key)
+function createListingId(nftContract: Bytes, tokenId: string): string {
+  return nftContract.toHexString() + "-" + tokenId;
 }
 
-export function handleItemListed(event: ItemListed): void {}
+// Helper function to get or create a user
+function getOrCreateUser(address: Bytes): User {
+  let user = User.load(address);
+  if (!user) {
+    user = new User(address);
+    user.save();
+  }
+  return user;
+}
 
-export function handleItemMetadataUpdated(event: ItemMetadataUpdated): void {}
+// Helper function to create event ID
+function createEventId(event: ethereum.Event): string {
+  return event.transaction.hash.toHexString() + "-" + event.logIndex.toString();
+}
 
-export function handleItemPriceUpdated(event: ItemPriceUpdated): void {}
+export function handleItemListed(event: ItemListed): void {
+  const listingId = createEventId(event);
+  const activeListingId = createListingId(
+    event.params.nftContract,
+    event.params.tokenId.toString()
+  );
 
-export function handleItemSold(event: ItemSold): void {}
+  let seller = getOrCreateUser(event.params.seller);
 
-export function handleNFTApproved(event: NFTApproved): void {}
+  // Create listing with unique event ID
+  let listing = new HistoricalListing(listingId);
+  listing.nftContract = event.params.nftContract;
+  listing.tokenId = event.params.tokenId;
+  listing.seller = seller.id;
+  listing.price = event.params.price;
+  listing.metadata = event.params.metadata;
+  listing.listedAt = event.block.timestamp;
+  listing.updatedAt = event.block.timestamp;
+  listing.outcome = "ACTIVE";
+  listing.closedAt = null;
+  listing.buyer = null;
+  listing.save();
 
-export function handleNFTRemoved(event: NFTRemoved): void {}
+  // Create or update ActiveListing pointer
+  let activeListing = new ActiveListing(activeListingId);
+  activeListing.listing = listingId;
+  activeListing.save();
+}
 
-export function handleOwnershipTransferred(event: OwnershipTransferred): void {}
+export function handleItemDelisted(event: ItemDelisted): void {
+  const activeListingId = createListingId(
+    event.params.nftContract,
+    event.params.tokenId.toString()
+  );
 
-export function handlePaused(event: Paused): void {}
+  let activeListing = ActiveListing.load(activeListingId);
 
-export function handleUnpaused(event: Unpaused): void {}
+  if (activeListing) {
+    let listing = HistoricalListing.load(activeListing.listing);
+
+    if (listing && listing.outcome == "ACTIVE") {
+      listing.outcome = "DELISTED";
+      listing.closedAt = event.block.timestamp;
+      listing.save();
+    }
+
+    // Remove the active listing pointer
+    store.remove("ActiveListing", activeListingId);
+  }
+}
+
+export function handleItemSold(event: ItemSold): void {
+  const activeListingId = createListingId(
+    event.params.nftContract,
+    event.params.tokenId.toString()
+  );
+
+  let buyer = getOrCreateUser(event.params.buyer);
+  let activeListing = ActiveListing.load(activeListingId);
+
+  if (activeListing) {
+    let listing = HistoricalListing.load(activeListing.listing);
+
+    if (listing && listing.outcome == "ACTIVE") {
+      listing.outcome = "SOLD";
+      listing.closedAt = event.block.timestamp;
+      listing.buyer = buyer.id;
+      listing.save();
+    }
+
+    // Remove the active listing pointer
+    store.remove("ActiveListing", activeListingId);
+  }
+}
+
+export function handleItemPriceUpdated(event: ItemPriceUpdated): void {
+  const activeListingId = createListingId(
+    event.params.nftContract,
+    event.params.tokenId.toString()
+  );
+
+  let activeListing = ActiveListing.load(activeListingId);
+
+  if (activeListing) {
+    let listing = HistoricalListing.load(activeListing.listing);
+
+    if (listing && listing.outcome == "ACTIVE") {
+      listing.price = event.params.newPrice;
+      listing.updatedAt = event.block.timestamp;
+      listing.save();
+    }
+  }
+}
+
+export function handleItemMetadataUpdated(event: ItemMetadataUpdated): void {
+  const activeListingId = createListingId(
+    event.params.nftContract,
+    event.params.tokenId.toString()
+  );
+
+  let activeListing = ActiveListing.load(activeListingId);
+
+  if (activeListing) {
+    let listing = HistoricalListing.load(activeListing.listing);
+
+    if (listing && listing.outcome == "ACTIVE") {
+      listing.metadata = event.params.newMetadata;
+      listing.updatedAt = event.block.timestamp;
+      listing.save();
+    }
+  }
+}
+
+export function handleNFTApproved(event: NFTApproved): void {
+  const nftContract = event.params.nftContract;
+  let approvedNFT = ApprovedNFT.load(nftContract);
+
+  if (!approvedNFT) {
+    approvedNFT = new ApprovedNFT(nftContract);
+  }
+
+  approvedNFT.approvedAt = event.block.timestamp;
+  approvedNFT.removedAt = null;
+
+  approvedNFT.save();
+}
+
+export function handleNFTRemoved(event: NFTRemoved): void {
+  const nftContract = event.params.nftContract;
+  let approvedNFT = ApprovedNFT.load(nftContract);
+
+  if (approvedNFT) {
+    approvedNFT.removedAt = event.block.timestamp;
+    approvedNFT.save();
+  }
+}

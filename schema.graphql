@@ -1,6 +1,36 @@
-type ExampleEntity @entity(immutable: true) {
-  id: Bytes!
-  count: BigInt!
-  nftContract: Bytes! # address
-  tokenId: BigInt! # uint256
+type ApprovedNFT @entity(immutable: false) {
+  id: Bytes! # The NFT contract address
+  approvedAt: BigInt!
+  removedAt: BigInt
+}
+
+type User @entity(immutable: false) {
+  id: Bytes! # User address
+  listings: [HistoricalListing!]! @derivedFrom(field: "seller")
+  purchases: [HistoricalListing!]! @derivedFrom(field: "buyer")
+}
+
+type ActiveListing @entity(immutable: false) {
+  id: ID! # nftContract-tokenId
+  listing: HistoricalListing! # Points to the current active HistoricalListing
+}
+
+type HistoricalListing @entity(immutable: false) {
+  id: ID! # Transaction hash + log index (unique per listing event)
+  nftContract: Bytes!
+  tokenId: BigInt!
+  seller: User!
+  price: BigInt! # Current price
+  metadata: String! # Current metadata
+  listedAt: BigInt!
+  updatedAt: BigInt! # Last update timestamp
+  outcome: ListingOutcome!
+  closedAt: BigInt # When it was sold or delisted
+  buyer: User # Buyer as User entity, only set if sold
+}
+
+enum ListingOutcome {
+  ACTIVE
+  SOLD
+  DELISTED
 }
